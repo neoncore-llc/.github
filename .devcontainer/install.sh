@@ -89,10 +89,10 @@ check_no_sys_admin() {
   local dc_json="$workspace/.devcontainer/devcontainer.json"
   [[ -f "$dc_json" ]] || return 0
   if jq -e \
-    '.runArgs[]? | select(test("SYS_ADMIN"))' \
+    '.runArgs[]? | select(test("SYS_ADMIN|SYS_PTRACE|seccomp=unconfined"))' \
     "$dc_json" >/dev/null 2>&1; then
-    log_error "SYS_ADMIN capability detected in runArgs."
-    log_error "This defeats the read-only .devcontainer mount."
+    log_error "Dangerous capability/seccomp override (SYS_ADMIN, SYS_PTRACE, or seccomp=unconfined) detected in runArgs."
+    log_error "This violates NeonCore container isolation invariants."
     exit 1
   fi
 }

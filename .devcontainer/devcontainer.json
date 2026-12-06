@@ -30,9 +30,7 @@
     "--security-opt=no-new-privileges:true",
     "--cap-drop=ALL",
     "--cap-add=NET_ADMIN",
-    "--cap-add=NET_RAW",
-    "--cap-add=SYS_PTRACE",
-    "--security-opt=seccomp=unconfined"
+    "--cap-add=NET_RAW"
   ],
   "init": true,
   "updateRemoteUserUID": true,
