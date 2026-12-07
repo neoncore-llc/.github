@@ -1,7 +1,7 @@
 # NeonCore Workspace Code Owners (Team RBAC)
-* @ccsimplyspolit @neoncore-llc/core-maintainers
-/.devcontainer/ @ccsimplyspolit @neoncore-llc/platform-ops
-/.github/ @ccsimplyspolit @neoncore-llc/platform-ops @neoncore-llc/security-team
-/ci/ @ccsimplyspolit @neoncore-llc/platform-ops
-/docker/ @ccsimplyspolit @neoncore-llc/platform-ops @neoncore-llc/security-team
-/tests/ @ccsimplyspolit @neoncore-llc/core-maintainers @neoncore-llc/platform-ops
+* @neoncore-llc/core-maintainers
+/.devcontainer/ @neoncore-llc/platform-ops
+/.github/ @neoncore-llc/platform-ops @neoncore-llc/security-team
+/ci/ @neoncore-llc/platform-ops
+/docker/ @neoncore-llc/platform-ops @neoncore-llc/security-team
+/tests/ @neoncore-llc/core-maintainers @neoncore-llc/platform-ops

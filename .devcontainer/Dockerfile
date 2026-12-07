@@ -36,25 +36,38 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   iptables \
   && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Install git-delta
+# Install git-delta with SHA-256 verification
 ARG GIT_DELTA_VERSION=0.18.2
+ARG GIT_DELTA_SHA256_AMD64=1658c7b61825d411b50734f34016101309e4b6e7f5799944cf8e4ac542cebd7f
+ARG GIT_DELTA_SHA256_ARM64=937781aa7788e1510858743fff6c9a8b4a69fe0a22a7c8a69493e633227939a9
 RUN ARCH=$(dpkg --print-architecture) && \
+  case "${ARCH}" in \
+    amd64) EXPECTED_SHA="${GIT_DELTA_SHA256_AMD64}" ;; \
+    arm64) EXPECTED_SHA="${GIT_DELTA_SHA256_ARM64}" ;; \
+    *) echo "Unsupported architecture: ${ARCH}" && exit 1 ;; \
+  esac && \
   curl -fsSL "https://github.com/dandavison/delta/releases/download/${GIT_DELTA_VERSION}/git-delta_${GIT_DELTA_VERSION}_${ARCH}.deb" -o /tmp/git-delta.deb && \
+  echo "${EXPECTED_SHA}  /tmp/git-delta.deb" | sha256sum -c - && \
   dpkg -i /tmp/git-delta.deb && \
-  rm /tmp/git-delta.deb
+  rm -f /tmp/git-delta.deb
 
 # Install uv (Python package manager) via multi-stage copy
 COPY --from=uv /uv /usr/local/bin/uv
 
-# Install fzf from GitHub releases (newer than apt, includes built-in shell integration)
+# Install fzf from GitHub releases with SHA-256 verification
 ARG FZF_VERSION=0.70.0
+ARG FZF_SHA256_AMD64=8fd0e0b93bdf64ba90081ffb6658d77ea5a024c122b36852b1de30f9d2733754
+ARG FZF_SHA256_ARM64=90a07a13b61f56dd59ccfd0f0bf05070e9cec067713d313fa2607aab2dc0e422
 RUN ARCH=$(dpkg --print-architecture) && \
   case "${ARCH}" in \
-    amd64) FZF_ARCH="linux_amd64" ;; \
-    arm64) FZF_ARCH="linux_arm64" ;; \
+    amd64) FZF_ARCH="linux_amd64"; EXPECTED_SHA="${FZF_SHA256_AMD64}" ;; \
+    arm64) FZF_ARCH="linux_arm64"; EXPECTED_SHA="${FZF_SHA256_ARM64}" ;; \
     *) echo "Unsupported architecture: ${ARCH}" && exit 1 ;; \
   esac && \
-  curl -fsSL "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-${FZF_ARCH}.tar.gz" | tar -xz -C /usr/local/bin
+  curl -fsSL "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-${FZF_ARCH}.tar.gz" -o /tmp/fzf.tar.gz && \
+  echo "${EXPECTED_SHA}  /tmp/fzf.tar.gz" | sha256sum -c - && \
+  tar -xzf /tmp/fzf.tar.gz -C /usr/local/bin && \
+  rm -f /tmp/fzf.tar.gz
 
 # Create directories and set ownership (combined for fewer layers)
 RUN mkdir -p /commandhistory /workspace /home/vscode/.claude /opt && \
@@ -76,12 +89,6 @@ USER vscode
 # Set PATH early so claude and other user-installed binaries are available
 ENV PATH="/home/vscode/.local/bin:$PATH"
 
-# Install Claude Code natively with marketplace plugins
-RUN curl -fsSL https://claude.ai/install.sh | bash && \
-  claude plugin marketplace add anthropics/skills && \
-  claude plugin marketplace add trailofbits/skills && \
-  claude plugin marketplace add trailofbits/skills-curated
-
 # Install Python 3.13 via uv (fast binary download, not source compilation)
 RUN uv python install 3.13 --default
 
@@ -89,20 +96,36 @@ RUN uv python install 3.13 --default
 RUN uv tool install ast-grep-cli && \
   uv tool install ruff
 
-# Install fnm (Fast Node Manager) and Node 22
+# Install fnm (Fast Node Manager) from pinned GitHub release with SHA-256 verification and Node 22
+ARG FNM_VERSION=1.38.1
+ARG FNM_SHA256_AMD64=b69e5c9a05c1e17e4a7de9a17df14ba430d049f2591af791a6f850a170296069
+ARG FNM_SHA256_ARM64=69feda9455931c26c84be9f95f5e6f69e8b64686e68069fab7cfc34756cd2944
 ARG NODE_VERSION=22
 ENV FNM_DIR="/home/vscode/.fnm"
-RUN curl -fsSL https://fnm.vercel.app/install | bash -s -- --install-dir "$FNM_DIR" --skip-shell && \
+RUN ARCH=$(dpkg --print-architecture) && \
+  case "${ARCH}" in \
+    amd64) FNM_ASSET="fnm-linux.zip"; EXPECTED_SHA="${FNM_SHA256_AMD64}" ;; \
+    arm64) FNM_ASSET="fnm-arm64.zip"; EXPECTED_SHA="${FNM_SHA256_ARM64}" ;; \
+    *) echo "Unsupported architecture: ${ARCH}" && exit 1 ;; \
+  esac && \
+  mkdir -p "$FNM_DIR" && \
+  curl -fsSL "https://github.com/Schniz/fnm/releases/download/v${FNM_VERSION}/${FNM_ASSET}" -o /tmp/fnm.zip && \
+  echo "${EXPECTED_SHA}  /tmp/fnm.zip" | sha256sum -c - && \
+  unzip -qo /tmp/fnm.zip -d "$FNM_DIR" && \
+  chmod +x "$FNM_DIR/fnm" && \
+  rm -f /tmp/fnm.zip && \
   export PATH="$FNM_DIR:$PATH" && \
   eval "$(fnm env)" && \
   fnm install ${NODE_VERSION} && \
   fnm default ${NODE_VERSION}
 
-# Install Oh My Zsh
+# Install Oh My Zsh via SHA-256 verified pinned zsh-in-docker release script
 ARG ZSH_IN_DOCKER_VERSION=1.2.1
-RUN sh -c "$(curl -fsSL https://github.com/deluan/zsh-in-docker/releases/download/v${ZSH_IN_DOCKER_VERSION}/zsh-in-docker.sh)" -- \
-  -p git \
-  -x
+ARG ZSH_IN_DOCKER_SHA256=0cf15b6f9c63a8103eb33bad87dc4b43fed0e0ad5884dff90f943ee1e868796e
+RUN curl -fsSL "https://github.com/deluan/zsh-in-docker/releases/download/v${ZSH_IN_DOCKER_VERSION}/zsh-in-docker.sh" -o /tmp/zsh-in-docker.sh && \
+  echo "${ZSH_IN_DOCKER_SHA256}  /tmp/zsh-in-docker.sh" | sha256sum -c - && \
+  sh /tmp/zsh-in-docker.sh -p git -x && \
+  rm -f /tmp/zsh-in-docker.sh
 
 # Copy zsh configuration
 COPY --chown=vscode:vscode .zshrc /home/vscode/.zshrc.custom
