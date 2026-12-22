@@ -1,0 +1,145 @@
+name: Reusable 3-Contour Quality & Security Gates
+
+on:
+  workflow_call:
+    inputs:
+      contour:
+        description: "Branch contour (dev, beta, release, auto)"
+        required: false
+        type: string
+        default: "auto"
+      require_three_contours:
+        description: "Require push trigger across dev, beta, release"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  contour-gates:
+    name: 3-Contour Isolation & Static Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+
+      - name: Run 3-contour static & security gates
+        env:
+          CONTOUR_INPUT: ${{ inputs.contour }}
+          REQUIRE_THREE: ${{ inputs.require_three_contours }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import py_compile
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          SKIP_DIRS = frozenset({
+              ".git", "node_modules", "bin", "obj", "build", "x64",
+              "third_party", "vendor", "artifacts", ".vs", "dist",
+              "target", "__pycache__", ".pytest_cache",
+          })
+          CROSS_PR_PATTERNS = (
+              ("cross_branch_pr_create", re.compile(r"\bgh\s+pr\s+create\b", re.IGNORECASE)),
+              ("cross_branch_pr_action", re.compile(r"peter-evans/create-pull-request", re.IGNORECASE)),
+              ("cross_branch_git_merge", re.compile(r"\bgit\s+(?:merge|cherry-pick)\s+origin/(?:dev|beta|release)\b", re.IGNORECASE)),
+          )
+          SECRET_PATTERNS = (
+              ("private_key_block", re.compile(r"-----BEGIN\s+(?:RSA|EC|OPENSSH|PGP|PRIVATE)\s+PRIVATE\s+KEY-----[\r\n]+[A-Za-z0-9+/=\s]{16,}-----END")),
+              ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+              ("github_pat_classic", re.compile(r"\bghp_[A-Za-z0-9]{36}\b")),
+              ("github_pat_fine", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b")),
+              ("telegram_bot_token", re.compile(r"\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b")),
+          )
+          TEXT_EXTS = frozenset({
+              ".py", ".cs", ".cpp", ".cc", ".c", ".h", ".hpp", ".rs", ".toml",
+              ".yml", ".yaml", ".json", ".ps1", ".sh", ".bat", ".cmd", ".env",
+              ".md", ".txt", ".lua", ".luau", ".php", ".js", ".ts",
+          })
+
+          root = Path(".").resolve()
+          files = []
+          for r, dirs, fnames in os.walk(root):
+              dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith(".venv"))
+              for fn in sorted(fnames):
+                  files.append(Path(r) / fn)
+
+          errors = []
+          require_three = os.environ.get("REQUIRE_THREE", "true").lower() == "true"
+          wf_dir = root / ".github" / "workflows"
+          ymls = sorted([*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")]) if wf_dir.is_dir() else []
+          if not ymls:
+              errors.append("missing .github/workflows/*.yml")
+          has_three = False
+          for wf in ymls:
+              rel = wf.relative_to(root).as_posix()
+              txt = wf.read_text(encoding="utf-8", errors="replace")
+              for kind, pat in CROSS_PR_PATTERNS:
+                  if pat.search(txt):
+                      errors.append(f"{rel}: forbidden cross-branch automation ({kind})")
+              if re.search(r"--skip-vmp\b", txt):
+                  errors.append(f"{rel}: forbidden --skip-vmp flag")
+              if re.search(r"--protection\s+(?:none|minimal)\b", txt):
+                  errors.append(f"{rel}: weak --protection none/minimal is forbidden")
+              if re.search(r"^\s*push:\s*$", txt, re.MULTILINE):
+                  m = re.search(r"branches:\s*\[([^\]]+)\]", txt)
+                  if m and {"dev", "beta", "release"}.issubset({b.strip().strip("'\"") for b in m.group(1).split(",")}):
+                      has_three = True
+                  elif all(re.search(rf"^\s*-\s*['\"]?{br}['\"]?\s*$", txt, re.MULTILINE) for br in ("dev", "beta", "release")):
+                      has_three = True
+          if require_three and not has_three:
+              errors.append("no push workflow covers all 3 independent contour branches [dev, beta, release]")
+
+          json_cnt = xml_cnt = py_cnt = sh_cnt = 0
+          bash_bin = shutil.which("bash")
+          with tempfile.TemporaryDirectory() as tmpd:
+              for p in files:
+                  rel = p.relative_to(root).as_posix()
+                  suf = p.suffix.lower()
+                  if suf == ".json":
+                      json_cnt += 1
+                      try:
+                          json.loads(p.read_text(encoding="utf-8-sig"))
+                      except Exception as exc:
+                          errors.append(f"{rel}: invalid JSON ({exc})")
+                  elif suf in (".xml", ".xaml", ".csproj", ".props", ".targets", ".vcxproj", ".filters"):
+                      xml_cnt += 1
+                      try:
+                          ET.parse(p)
+                      except Exception as exc:
+                          errors.append(f"{rel}: invalid XML ({exc})")
+                  elif suf == ".py":
+                      py_cnt += 1
+                      try:
+                          py_compile.compile(str(p), cfile=str(Path(tmpd) / f"{py_cnt}.pyc"), doraise=True)
+                      except Exception as exc:
+                          errors.append(f"{rel}: Python syntax error ({exc})")
+                  elif suf == ".sh":
+                      sh_cnt += 1
+                      if bash_bin:
+                          res = subprocess.run([bash_bin, "-n"], input=p.read_bytes().replace(b"\r\n", b"\n"), capture_output=True, timeout=15)
+                          if res.returncode != 0:
+                              errors.append(f"{rel}: bash -n failed")
+                  if suf in TEXT_EXTS and "/tests/" not in f"/{rel}" and not rel.endswith(("reusable-contour-checks.yml", "verify_repo_gates.py", "opsec_linter.py")):
+                      txt = p.read_text(encoding="utf-8", errors="ignore")
+                      if len(txt) <= 2_000_000:
+                          for kind, pat in SECRET_PATTERNS:
+                              if pat.search(txt):
+                                  errors.append(f"{rel}: potential secret leakage ({kind})")
+
+          print(f"[reusable-contour-checks] contour={os.environ.get('CONTOUR_INPUT')} json={json_cnt} xml={xml_cnt} py={py_cnt} sh={sh_cnt} errors={len(errors)}")
+          for e in errors:
+              print(f"  [FAIL] {e}", file=sys.stderr)
+          sys.exit(1 if errors else 0)
+          PY
