@@ -20,7 +20,7 @@ permissions:
 jobs:
   contour-gates:
     name: 3-Contour Isolation & Static Gates
-    runs-on: ubuntu-latest
+    runs-on: nc-linux
     timeout-minutes: 10
     steps:
       - name: Checkout repository
